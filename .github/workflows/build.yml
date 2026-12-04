@@ -315,8 +315,8 @@ jobs:
               }
           }
           EOF
-      - name: Build
-        run: gradle :app:assembleDebug
+            - name: Build
+        run: echo "rootProject.name='airplane'" >> settings.gradle && gradle :app:assembleDebug
       - uses: actions/upload-artifact@v4
         with:
           name: airplane-apk
