@@ -1,0 +1,324 @@
+name: Build APK
+on:
+  push:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.7'
+      - name: Create project
+        run: |
+          mkdir -p app/src/main/java/my/airplane app/src/main/res/xml app/src/main/res/values
+
+          cat > settings.gradle <<'EOF'
+          pluginManagement { repositories { google(); mavenCentral(); gradlePluginPortal() } }
+          dependencyResolutionManagement { repositories { google(); mavenCentral() } }
+          rootProject.name = 'airplane'
+          include ':app'
+          EOF
+
+          cat > app/build.gradle <<'EOF'
+          plugins { id 'com.android.application' version '8.5.2' }
+          android {
+              namespace 'my.airplane'
+              compileSdk 34
+              defaultConfig {
+                  applicationId 'my.airplane'
+                  minSdk 31
+                  targetSdk 34
+                  versionCode 1
+                  versionName '1.0'
+              }
+          }
+          EOF
+
+          cat > app/src/main/AndroidManifest.xml <<'EOF'
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+              <uses-permission android:name="android.permission.USE_EXACT_ALARM"/>
+              <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED"/>
+              <uses-permission android:name="android.permission.WAKE_LOCK"/>
+              <application android:label="Авиарежим по времени"
+                  android:theme="@android:style/Theme.DeviceDefault">
+                  <activity android:name=".MainActivity" android:exported="true">
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN"/>
+                          <category android:name="android.intent.category.LAUNCHER"/>
+                      </intent-filter>
+                  </activity>
+                  <service android:name=".ToggleService" android:exported="true"
+                      android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
+                      <intent-filter>
+                          <action android:name="android.accessibilityservice.AccessibilityService"/>
+                      </intent-filter>
+                      <meta-data android:name="android.accessibilityservice"
+                          android:resource="@xml/service"/>
+                  </service>
+                  <receiver android:name=".AlarmReceiver" android:exported="false">
+                      <intent-filter>
+                          <action android:name="android.intent.action.BOOT_COMPLETED"/>
+                          <action android:name="android.intent.action.MY_PACKAGE_REPLACED"/>
+                          <action android:name="android.intent.action.TIME_SET"/>
+                          <action android:name="android.intent.action.TIMEZONE_CHANGED"/>
+                      </intent-filter>
+                  </receiver>
+              </application>
+          </manifest>
+          EOF
+
+          cat > app/src/main/res/values/strings.xml <<'EOF'
+          <resources>
+              <string name="desc">Нажимает плитку «Режим полёта» по расписанию.</string>
+          </resources>
+          EOF
+
+          cat > app/src/main/res/xml/service.xml <<'EOF'
+          <accessibility-service xmlns:android="http://schemas.android.com/apk/res/android"
+              android:accessibilityEventTypes="typeWindowStateChanged"
+              android:accessibilityFeedbackType="feedbackGeneric"
+              android:accessibilityFlags="flagRetrieveInteractiveWindows"
+              android:canRetrieveWindowContent="true"
+              android:description="@string/desc"/>
+          EOF
+
+          cat > app/src/main/java/my/airplane/Schedule.java <<'EOF'
+          package my.airplane;
+
+          import android.app.*;
+          import android.content.*;
+          import java.util.Calendar;
+
+          class Schedule {
+              static SharedPreferences prefs(Context c) {
+                  return c.getSharedPreferences("s", Context.MODE_PRIVATE);
+              }
+
+              static void set(Context c) {
+                  one(c, true, prefs(c).getInt("on", 23 * 60));
+                  one(c, false, prefs(c).getInt("off", 7 * 60));
+              }
+
+              static PendingIntent intent(Context c, boolean enable) {
+                  Intent i = new Intent(c, AlarmReceiver.class)
+                      .setAction(enable ? "my.ON" : "my.OFF");
+                  return PendingIntent.getBroadcast(c, 0, i,
+                      PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+              }
+
+              static void one(Context c, boolean enable, int minutes) {
+                  AlarmManager am = c.getSystemService(AlarmManager.class);
+                  am.cancel(intent(c, enable));
+                  int days = prefs(c).getInt("days", 127);
+                  for (int add = 0; add <= 7; add++) {
+                      Calendar t = Calendar.getInstance();
+                      t.add(Calendar.DAY_OF_MONTH, add);
+                      t.set(Calendar.HOUR_OF_DAY, minutes / 60);
+                      t.set(Calendar.MINUTE, minutes % 60);
+                      t.set(Calendar.SECOND, 0);
+                      t.set(Calendar.MILLISECOND, 0);
+                      int day = (t.get(Calendar.DAY_OF_WEEK) + 5) % 7;
+                      if ((days & (1 << day)) != 0 && t.getTimeInMillis() > System.currentTimeMillis()) {
+                          am.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP,
+                              t.getTimeInMillis(), intent(c, enable));
+                          return;
+                      }
+                  }
+              }
+          }
+          EOF
+
+          cat > app/src/main/java/my/airplane/AlarmReceiver.java <<'EOF'
+          package my.airplane;
+
+          import android.content.*;
+
+          public class AlarmReceiver extends BroadcastReceiver {
+              @Override
+              public void onReceive(Context c, Intent i) {
+                  String a = i.getAction();
+                  if (("my.ON".equals(a) || "my.OFF".equals(a)) && ToggleService.instance != null) {
+                      ToggleService.instance.toggle("my.ON".equals(a));
+                  }
+                  if (Schedule.prefs(c).getBoolean("active", false)) Schedule.set(c);
+              }
+          }
+          EOF
+
+          cat > app/src/main/java/my/airplane/ToggleService.java <<'EOF'
+          package my.airplane;
+
+          import android.accessibilityservice.AccessibilityService;
+          import android.os.*;
+          import android.provider.Settings;
+          import android.view.accessibility.*;
+
+          public class ToggleService extends AccessibilityService {
+              static ToggleService instance;
+              private final Handler handler = new Handler(Looper.getMainLooper());
+              private final String[] names = {"режим полета", "режим полёта", "режим «в самолете»",
+                  "airplane mode", "aeroplane mode", "режим польоту", "авіарежим"};
+
+              @Override protected void onServiceConnected() { instance = this; }
+              @Override public void onDestroy() { instance = null; super.onDestroy(); }
+              @Override public void onAccessibilityEvent(AccessibilityEvent e) {}
+              @Override public void onInterrupt() {}
+
+              boolean isOn() {
+                  return Settings.Global.getInt(getContentResolver(),
+                      Settings.Global.AIRPLANE_MODE_ON, 0) == 1;
+              }
+
+              @SuppressWarnings("deprecation")
+              void toggle(boolean enable) {
+                  if (isOn() == enable) return;
+                  PowerManager.WakeLock lock = getSystemService(PowerManager.class).newWakeLock(
+                      PowerManager.SCREEN_BRIGHT_WAKE_LOCK | PowerManager.ACQUIRE_CAUSES_WAKEUP,
+                      "airplane:toggle");
+                  lock.acquire(15000);
+                  handler.postDelayed(() -> performGlobalAction(GLOBAL_ACTION_QUICK_SETTINGS), 1000);
+                  handler.postDelayed(() -> attempt(enable, 4), 2500);
+              }
+
+              private void attempt(boolean enable, int left) {
+                  if (isOn() == enable || left == 0) {
+                      performGlobalAction(GLOBAL_ACTION_DISMISS_NOTIFICATION_SHADE);
+                      return;
+                  }
+                  for (AccessibilityWindowInfo w : getWindows()) {
+                      if (click(w.getRoot())) break;
+                  }
+                  handler.postDelayed(() -> attempt(enable, left - 1), 2000);
+              }
+
+              private boolean click(AccessibilityNodeInfo n) {
+                  if (n == null) return false;
+                  String s = (n.getText() + " " + n.getContentDescription()).toLowerCase();
+                  if ("com.android.systemui".contentEquals(String.valueOf(n.getPackageName()))) {
+                      for (String name : names) {
+                          if (!s.contains(name)) continue;
+                          for (AccessibilityNodeInfo p = n; p != null; p = p.getParent()) {
+                              if (p.isClickable()) {
+                                  return p.performAction(AccessibilityNodeInfo.ACTION_CLICK);
+                              }
+                          }
+                      }
+                  }
+                  for (int i = 0; i < n.getChildCount(); i++) {
+                      if (click(n.getChild(i))) return true;
+                  }
+                  return false;
+              }
+          }
+          EOF
+
+          cat > app/src/main/java/my/airplane/MainActivity.java <<'EOF'
+          package my.airplane;
+
+          import android.app.*;
+          import android.content.*;
+          import android.os.*;
+          import android.provider.Settings;
+          import android.widget.*;
+
+          public class MainActivity extends Activity {
+              private LinearLayout box;
+
+              @Override
+              protected void onCreate(Bundle b) {
+                  super.onCreate(b);
+                  draw();
+              }
+
+              private void draw() {
+                  SharedPreferences p = Schedule.prefs(this);
+                  box = new LinearLayout(this);
+                  box.setOrientation(LinearLayout.VERTICAL);
+                  box.setPadding(48, 96, 48, 48);
+
+                  button("1. Открыть спец. возможности", () ->
+                      startActivity(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)));
+                  timeButton("Включать режим полёта: ", "on", 23 * 60);
+                  timeButton("Выключать режим полёта: ", "off", 7 * 60);
+
+                  String[] names = {"Понедельник", "Вторник", "Среда", "Четверг",
+                      "Пятница", "Суббота", "Воскресенье"};
+                  for (int i = 0; i < 7; i++) {
+                      int bit = 1 << i;
+                      CheckBox box1 = new CheckBox(this);
+                      box1.setText(names[i]);
+                      box1.setChecked((p.getInt("days", 127) & bit) != 0);
+                      box1.setOnCheckedChangeListener((v, on) -> {
+                          int days = p.getInt("days", 127);
+                          p.edit().putInt("days", on ? days | bit : days & ~bit).apply();
+                          if (p.getBoolean("active", false)) Schedule.set(this);
+                      });
+                      box.addView(box1);
+                  }
+
+                  Switch active = new Switch(this);
+                  active.setText("Расписание работает");
+                  active.setChecked(p.getBoolean("active", false));
+                  active.setOnCheckedChangeListener((v, on) -> {
+                      p.edit().putBoolean("active", on).apply();
+                      if (on) {
+                          Schedule.set(this);
+                      } else {
+                          AlarmManager am = getSystemService(AlarmManager.class);
+                          am.cancel(Schedule.intent(this, true));
+                          am.cancel(Schedule.intent(this, false));
+                      }
+                  });
+                  box.addView(active);
+
+                  button("Тест через 15 секунд (заблокируйте экран)", () -> {
+                      if (ToggleService.instance == null) {
+                          Toast.makeText(this, "Сначала включите службу", Toast.LENGTH_LONG).show();
+                          return;
+                      }
+                      boolean target = !ToggleService.instance.isOn();
+                      AlarmManager am = getSystemService(AlarmManager.class);
+                      Intent i = new Intent(this, AlarmReceiver.class)
+                          .setAction(target ? "my.ON" : "my.OFF");
+                      am.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP,
+                          System.currentTimeMillis() + 15000,
+                          PendingIntent.getBroadcast(this, 1, i,
+                              PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE));
+                  });
+
+                  ScrollView scroll = new ScrollView(this);
+                  scroll.addView(box);
+                  setContentView(scroll);
+              }
+
+              private void button(String text, Runnable action) {
+                  Button button = new Button(this);
+                  button.setText(text);
+                  button.setOnClickListener(v -> action.run());
+                  box.addView(button);
+              }
+
+              private void timeButton(String label, String key, int def) {
+                  SharedPreferences p = Schedule.prefs(this);
+                  int m = p.getInt(key, def);
+                  button(label + String.format("%02d:%02d", m / 60, m % 60), () ->
+                      new TimePickerDialog(this, (v, h, min) -> {
+                          p.edit().putInt(key, h * 60 + min).apply();
+                          if (p.getBoolean("active", false)) Schedule.set(this);
+                          draw();
+                      }, m / 60, m % 60, true).show());
+              }
+          }
+          EOF
+      - name: Build
+        run: gradle :app:assembleDebug
+      - uses: actions/upload-artifact@v4
+        with:
+          name: airplane-apk
+          path: app/build/outputs/apk/debug/app-debug.apk
