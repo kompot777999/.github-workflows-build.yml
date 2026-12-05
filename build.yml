@@ -16,7 +16,7 @@ jobs:
           gradle-version: '8.7'
       - name: Create project
         run: |
-          mkdir -p app/src/main/java/my/airplane app/src/main/res/xml app/src/main/res/values
+          mkdir -p app/src/main/java/my/airplane app/src/main/res/xml app/src/main/res/values app/src/main/res/drawable app/src/main/res/mipmap-anydpi-v26
 
           cat > settings.gradle <<'EOF'
           pluginManagement { repositories { google(); mavenCentral(); gradlePluginPortal() } }
@@ -34,8 +34,8 @@ jobs:
                   applicationId 'my.airplane'
                   minSdk 31
                   targetSdk 34
-                  versionCode 1
-                  versionName '1.0'
+                  versionCode 2
+                  versionName '1.1'
               }
           }
           EOF
@@ -46,6 +46,7 @@ jobs:
               <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED"/>
               <uses-permission android:name="android.permission.WAKE_LOCK"/>
               <application android:label="Авиарежим по времени"
+                  android:icon="@mipmap/ic_launcher"
                   android:theme="@android:style/Theme.DeviceDefault">
                   <activity android:name=".MainActivity" android:exported="true">
                       <intent-filter>
@@ -71,6 +72,33 @@ jobs:
                   </receiver>
               </application>
           </manifest>
+          EOF
+
+          cat > app/src/main/res/drawable/icon_bg.xml <<'EOF'
+          <shape xmlns:android="http://schemas.android.com/apk/res/android">
+              <gradient android:angle="270" android:startColor="#3D7BE8" android:endColor="#17306B"/>
+          </shape>
+          EOF
+
+          cat > app/src/main/res/drawable/icon_fg.xml <<'EOF'
+          <vector xmlns:android="http://schemas.android.com/apk/res/android"
+              android:width="108dp" android:height="108dp"
+              android:viewportWidth="108" android:viewportHeight="108">
+              <group android:rotation="45" android:pivotX="54" android:pivotY="54"
+                  android:translateX="-5" android:translateY="-5">
+                  <path android:fillColor="#FFFFFF" android:pathData="M54,28 C57,28 58.5,32 58.5,36 L58.5,47 L77,58 L77,63 L58.5,57.5 L58,68 L64,73 L64,76.5 L54,74 L44,76.5 L44,73 L50,68 L49.5,57.5 L31,63 L31,58 L49.5,47 L49.5,36 C49.5,32 51,28 54,28 Z"/>
+              </group>
+              <path android:fillColor="#FFC247" android:pathData="M58,69 a11,11 0 1,0 22,0 a11,11 0 1,0 -22,0 Z"/>
+              <path android:strokeColor="#17306B" android:strokeWidth="2.5" android:strokeLineCap="round"
+                  android:pathData="M69,62.5 L69,69 L74,72"/>
+          </vector>
+          EOF
+
+          cat > app/src/main/res/mipmap-anydpi-v26/ic_launcher.xml <<'EOF'
+          <adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
+              <background android:drawable="@drawable/icon_bg"/>
+              <foreground android:drawable="@drawable/icon_fg"/>
+          </adaptive-icon>
           EOF
 
           cat > app/src/main/res/values/strings.xml <<'EOF'
@@ -317,7 +345,7 @@ jobs:
           }
           EOF
       - name: Build
-        run: echo "rootProject.name='airplane'" >> settings.gradle && gradle :app:assembleDebug
+        run: gradle :app:assembleDebug
       - uses: actions/upload-artifact@v4
         with:
           name: airplane-apk
