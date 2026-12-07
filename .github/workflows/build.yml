@@ -34,8 +34,8 @@ jobs:
                   applicationId 'my.airplane'
                   minSdk 31
                   targetSdk 34
-                  versionCode 2
-                  versionName '1.1'
+                  versionCode 3
+                  versionName '1.2'
               }
           }
           EOF
@@ -113,6 +113,7 @@ jobs:
               android:accessibilityFeedbackType="feedbackGeneric"
               android:accessibilityFlags="flagRetrieveInteractiveWindows"
               android:canRetrieveWindowContent="true"
+              android:canPerformGestures="true"
               android:description="@string/desc"/>
           EOF
 
@@ -183,6 +184,9 @@ jobs:
           package my.airplane;
 
           import android.accessibilityservice.AccessibilityService;
+          import android.accessibilityservice.GestureDescription;
+          import android.graphics.Path;
+          import android.graphics.Rect;
           import android.os.*;
           import android.provider.Settings;
           import android.view.accessibility.*;
@@ -211,21 +215,22 @@ jobs:
                       "airplane:toggle");
                   lock.acquire(15000);
                   handler.postDelayed(() -> performGlobalAction(GLOBAL_ACTION_QUICK_SETTINGS), 1000);
-                  handler.postDelayed(() -> attempt(enable, 4), 2500);
+                  handler.postDelayed(() -> attempt(enable, 6, 0), 3500);
               }
 
-              private void attempt(boolean enable, int left) {
+              private void attempt(boolean enable, int left, int n) {
                   if (isOn() == enable || left == 0) {
                       performGlobalAction(GLOBAL_ACTION_DISMISS_NOTIFICATION_SHADE);
                       return;
                   }
+                  boolean done = false;
                   for (AccessibilityWindowInfo w : getWindows()) {
-                      if (click(w.getRoot())) break;
+                      if (click(w.getRoot(), n % 2 == 1)) { done = true; break; }
                   }
-                  handler.postDelayed(() -> attempt(enable, left - 1), 2000);
+                  handler.postDelayed(() -> attempt(enable, left - 1, n + 1), 3000);
               }
 
-              private boolean click(AccessibilityNodeInfo n) {
+              private boolean click(AccessibilityNodeInfo n, boolean tap) {
                   if (n == null) return false;
                   String s = (n.getText() + " " + n.getContentDescription()).toLowerCase();
                   if ("com.android.systemui".contentEquals(String.valueOf(n.getPackageName()))) {
@@ -233,13 +238,19 @@ jobs:
                           if (!s.contains(name)) continue;
                           for (AccessibilityNodeInfo p = n; p != null; p = p.getParent()) {
                               if (p.isClickable()) {
-                                  return p.performAction(AccessibilityNodeInfo.ACTION_CLICK);
+                                  if (!tap) return p.performAction(AccessibilityNodeInfo.ACTION_CLICK);
+                                  Rect r = new Rect();
+                                  p.getBoundsInScreen(r);
+                                  Path path = new Path();
+                                  path.moveTo(r.centerX(), r.centerY());
+                                  return dispatchGesture(new GestureDescription.Builder().addStroke(
+                                      new GestureDescription.StrokeDescription(path, 0, 80)).build(), null, null);
                               }
                           }
                       }
                   }
                   for (int i = 0; i < n.getChildCount(); i++) {
-                      if (click(n.getChild(i))) return true;
+                      if (click(n.getChild(i), tap)) return true;
                   }
                   return false;
               }
